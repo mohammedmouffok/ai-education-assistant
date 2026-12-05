@@ -1,11 +1,11 @@
 import axios from "axios";
 
-// Normalize NEXT_PUBLIC_API_URL:
-// - Quiz & recommendations live under /api/...
+// Normalize NEXT_PUBLIC_API_URL (defaults to local Express backend on port 5000):
+// - Phases 1-5 live under /api/...
 // - Chat lives at /chat and /chat/:sessionId/history (without /api)
-const rawBase = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/+$/, "");
+const rawBase = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000").trim().replace(/\/+$/, "");
 export const SERVER_BASE_URL = rawBase.replace(/\/api$/, "");
-export const API_BASE_URL = SERVER_BASE_URL ? `${SERVER_BASE_URL}/api` : "/api";
+export const API_BASE_URL = `${SERVER_BASE_URL}/api`;
 
 export const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -17,7 +17,7 @@ export const api = axios.create({
 });
 
 export const chatApi = axios.create({
-  baseURL: SERVER_BASE_URL || undefined,
+  baseURL: SERVER_BASE_URL,
   timeout: 60000,
 });
 
@@ -26,7 +26,7 @@ export function getApiErrorMessage(err, fallback = "Something went wrong. Please
   if (typeof serverMsg === "string" && serverMsg.trim()) return serverMsg;
   if (err?.code === "ECONNABORTED") return "The request timed out. The AI service may be busy — try again.";
   if (err?.response?.status === 429) return "The AI service is temporarily rate-limited. Wait a moment and retry.";
-  if (!err?.response) return `Could not reach the backend server (${API_BASE_URL}). Make sure it is running.`;
+  if (!err?.response) return `Could not reach the backend server (${SERVER_BASE_URL}). Make sure it is running.`;
   return fallback;
 }
 
@@ -49,55 +49,80 @@ export function validateChatFile(file) {
 }
 
 // =====================================================================
-// PHASE 4: QUIZ
+// HEALTH
 // =====================================================================
 
-/**
- * POST /api/quiz/generate
- * @param {string} sessionId - Evaluation/quiz sessionId (separate from chat sessionId)
- * @returns {Promise<{ questions: Array<{ topic: string, question: string, options: string[] }> }>}
- */
-export async function generateQuiz(sessionId) {
-  const { data } = await api.post("/quiz/generate", { sessionId });
+export async function checkBackendHealth() {
+  const { data } = await api.get("/health");
   return data;
 }
 
-/**
- * POST /api/quiz/submit
- * @param {string} sessionId - Evaluation/quiz sessionId
- * @param {number[]} answers - Chosen option index (0-3) per question
- * @returns {Promise<{ topics: Array<{ topic: string, percent: number }>, weak: string[], strong: string[], score: string }>}
- */
+// =====================================================================
+// PHASE 1: UPLOAD DOCUMENT (starts an evaluation/quiz session)
+// =====================================================================
+
+export async function uploadStudyDocument(file) {
+  const formData = new FormData();
+  formData.append("document", file);
+  const { data } = await api.post("/upload", formData);
+  return data; // { sessionId, characters, filename }
+}
+
+// =====================================================================
+// PHASE 2: EVALUATION
+// =====================================================================
+
+export async function startEvaluation(sessionId) {
+  const { data } = await api.post("/evaluation/start", { sessionId });
+  return data; // { title, topics, questions }
+}
+
+export async function submitEvaluation(sessionId, answers) {
+  const { data } = await api.post("/evaluation/submit", { sessionId, answers });
+  return data; // { topics, weak, strong, score, review }
+}
+
+// =====================================================================
+// PHASE 3: LEARNING ROADMAP
+// =====================================================================
+
+export async function getRoadmap(sessionId) {
+  const { data } = await api.post("/learning/roadmap", { sessionId });
+  return data; // { roadmap }
+}
+
+export async function explainStep(sessionId, stepIndex) {
+  const { data } = await api.post("/learning/explain", { sessionId, stepIndex });
+  return data; // { step, explanation }
+}
+
+// =====================================================================
+// PHASE 4: QUIZ
+// =====================================================================
+
+export async function generateQuiz(sessionId) {
+  const { data } = await api.post("/quiz/generate", { sessionId });
+  return data; // { questions }
+}
+
 export async function submitQuiz(sessionId, answers) {
   const { data } = await api.post("/quiz/submit", { sessionId, answers });
-  return data;
+  return data; // { topics, weak, strong, score }
 }
 
 // =====================================================================
 // PHASE 5: RECOMMENDATIONS
 // =====================================================================
 
-/**
- * POST /api/recommendations
- * @param {string} sessionId - Evaluation/quiz sessionId
- * @returns {Promise<{ message?: string, recommendations: Array<{ topic: string, advice: string[], exercise: string, searchKeywords: string[] }> }>}
- */
 export async function fetchRecommendations(sessionId) {
   const { data } = await api.post("/recommendations", { sessionId });
-  return data;
+  return data; // { message?, recommendations }
 }
 
 // =====================================================================
-// CHAT (separate session store from quiz/evaluation)
+// CHAT (POST /chat and GET /chat/:sessionId/history — separate store)
 // =====================================================================
 
-/**
- * POST /chat
- * Sends multipart/form-data when `document` is provided, or application/json when text-only.
- * Omits `sessionId` on the first message.
- * @param {{ message?: string, sessionId?: string | null, document?: File | null }} params
- * @returns {Promise<{ sessionId: string, reply: string, uploaded: string | null, documents: string[] }>}
- */
 export async function sendChatMessage({ message = "", sessionId = null, document = null }) {
   const trimmed = message.trim();
 
@@ -116,11 +141,6 @@ export async function sendChatMessage({ message = "", sessionId = null, document
   return data;
 }
 
-/**
- * GET /chat/:sessionId/history
- * @param {string} sessionId - Chat sessionId returned by POST /chat
- * @returns {Promise<{ documents: string[], messages: Array<{ role: "user" | "assistant", text: string }> }>}
- */
 export async function getChatHistory(sessionId) {
   const { data } = await chatApi.get(`/chat/${encodeURIComponent(sessionId)}/history`);
   return data;
