@@ -14,9 +14,12 @@ import { useSessionStore } from "@/store/use-session-store";
 export default function DashboardPage() {
   const hydrated = useSessionHydrated();
   const profile = useSessionStore((s) => s.profile);
+  const quizResult = useSessionStore((s) => s.quizResult);
+  const recommendationsData = useSessionStore((s) => s.recommendationsData);
 
   const quizCount = profile ? (QUIZZES_BY_MODULE[profile.module]?.questions.length ?? 0) : 0;
   const labCount = profile ? (LABS_BY_MODULE[profile.module]?.length ?? 0) : 0;
+  const recCount = recommendationsData?.recommendations?.length ?? 0;
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -100,7 +103,11 @@ export default function DashboardPage() {
                     <LuCircleHelp aria-hidden className="size-5" />
                   </span>
                   <CardTitle className="mt-2 text-base">Module quiz</CardTitle>
-                  <CardDescription>{quizCount} questions ready in your session</CardDescription>
+                  <CardDescription>
+                    {quizResult
+                      ? `Last score: ${quizResult.score} · ${quizResult.weak?.length ?? 0} weak topics`
+                      : `${quizCount} sample questions or AI quiz ready`}
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <Button asChild variant="outline" size="sm">
@@ -115,7 +122,11 @@ export default function DashboardPage() {
                     <LuFlaskConical aria-hidden className="size-5" />
                   </span>
                   <CardTitle className="mt-2 text-base">Pratique · Labs</CardTitle>
-                  <CardDescription>{labCount} hands-on labs available</CardDescription>
+                  <CardDescription>
+                    {recCount > 0
+                      ? `${labCount} labs · ${recCount} AI recommendations ready`
+                      : `${labCount} hands-on labs available`}
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <Button asChild variant="outline" size="sm">

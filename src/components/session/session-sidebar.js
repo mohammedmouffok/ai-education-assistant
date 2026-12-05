@@ -7,6 +7,7 @@ import {
   LuCircleHelp,
   LuFlaskConical,
   LuLayoutDashboard,
+  LuLightbulb,
   LuLogOut,
   LuMessageSquare,
   LuUser,
@@ -97,6 +98,21 @@ export function SessionSidebar({ profile, activeTab, onSelectTab, onTerminate, o
           >
             <LuCircleHelp aria-hidden className="size-4 shrink-0 text-brand" />
             <span className="flex-1">Quiz</span>
+          </button>
+
+          {/* Recommendations banner */}
+          <button
+            type="button"
+            onClick={() => choose("recommendations")}
+            className={cn(
+              itemBase,
+              activeTab === "recommendations"
+                ? "bg-secondary text-secondary-foreground"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground"
+            )}
+          >
+            <LuLightbulb aria-hidden className="size-4 shrink-0 text-brand" />
+            <span className="flex-1">Recommendations</span>
           </button>
 
           {/* Pratique banner with Labs banner inside it */}
