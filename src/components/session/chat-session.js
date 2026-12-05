@@ -9,7 +9,6 @@ import {
   LuFileText,
   LuMenu,
   LuPaperclip,
-  LuRefreshCw,
   LuSendHorizontal,
   LuX,
 } from "react-icons/lu";
@@ -22,12 +21,7 @@ import { LabsPanel } from "@/components/session/labs-panel";
 import { QuizPanel } from "@/components/session/quiz-panel";
 import { RecommendationsPanel } from "@/components/session/recommendations-panel";
 import { SessionSidebar } from "@/components/session/session-sidebar";
-import {
-  MAX_CHAT_FILE_BYTES,
-  extractApiError,
-  getChatHistory,
-  sendChatMessage,
-} from "@/lib/api";
+import { getApiErrorMessage, getChatHistory, sendChatMessage, validateChatFile } from "@/lib/api";
 import { useSessionHydrated } from "@/store/use-session-hydrated";
 import { useSessionStore } from "@/store/use-session-store";
 
@@ -37,12 +31,6 @@ const SUGGESTIONS = [
   "Quiz me on what I learned",
 ];
 
-function isSupportedChatFile(file) {
-  if (!file) return false;
-  if (file.type === "application/pdf" || file.type.startsWith("text/")) return true;
-  return /\.(pdf|txt|md|csv|json|js|ts|py|html|css|yml|yaml|log)$/i.test(file.name);
-}
-
 function AssistantAvatar() {
   return (
     <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-brand" aria-hidden>
@@ -51,22 +39,20 @@ function AssistantAvatar() {
   );
 }
 
-function Message({ role, text, attachment }) {
+function Message({ role, text, fileName }) {
   if (role === "user") {
     return (
-      <li className="flex flex-col items-end gap-1">
-        {attachment && (
-          <span className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-0.5 text-xs text-muted-foreground">
-            <LuFileText aria-hidden className="size-3.5 text-brand" />
-            {attachment}
-          </span>
-        )}
-        {text && (
-          <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm leading-relaxed text-primary-foreground">
-            <span className="sr-only">You: </span>
-            {text}
-          </p>
-        )}
+      <li className="flex justify-end">
+        <div className="flex max-w-[85%] flex-col items-end gap-1.5 rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm leading-relaxed text-primary-foreground">
+          <span className="sr-only">You: </span>
+          {fileName && (
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-primary-foreground/15 px-2 py-0.5 text-xs">
+              <LuFileText aria-hidden className="size-3.5 shrink-0" />
+              <span className="max-w-[220px] truncate">{fileName}</span>
+            </span>
+          )}
+          {text && <p className="whitespace-pre-wrap">{text}</p>}
+        </div>
       </li>
     );
   }
@@ -108,28 +94,27 @@ export function ChatSession() {
 
   const [activeTab, setActiveTab] = useState("chat");
   const [mobileOpen, setMobileOpen] = useState(false);
-
   const [messages, setMessages] = useState([]);
   const [documents, setDocuments] = useState([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
   const [draft, setDraft] = useState("");
-  const [attachedFile, setAttachedFile] = useState(null);
+  const [attachment, setAttachment] = useState(null);
   const [thinking, setThinking] = useState(false);
-  const [chatError, setChatError] = useState(null);
-  const [lastFailedPayload, setLastFailedPayload] = useState(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [chatError, setChatError] = useState("");
 
   const endRef = useRef(null);
   const fileInputRef = useRef(null);
-  const historyLoadedForRef = useRef(null);
+  const loadedHistoryForRef = useRef(null);
 
-  // Restore existing chat history from GET /api/chat/:sessionId/history
+  // Restore chat history from GET /api/chat/:sessionId/history if we have a chatSessionId
   useEffect(() => {
     if (!hydrated || !profile || !chatSessionId) return;
-    if (historyLoadedForRef.current === chatSessionId) return;
-    historyLoadedForRef.current = chatSessionId;
+    if (loadedHistoryForRef.current === chatSessionId) return;
+    loadedHistoryForRef.current = chatSessionId;
 
     let cancelled = false;
     setLoadingHistory(true);
+    setChatError("");
 
     getChatHistory(chatSessionId)
       .then((data) => {
@@ -146,11 +131,15 @@ export function ChatSession() {
       })
       .catch((err) => {
         if (cancelled) return;
-        // Backend stores chat sessions in memory; 404 means the server restarted.
+        // Backend stores chat sessions in memory — a 404 means the server restarted or expired it.
         if (err?.response?.status === 404) {
           setChatSessionId(null);
-          historyLoadedForRef.current = null;
+          loadedHistoryForRef.current = null;
+          setMessages([]);
+          setDocuments([]);
+          return;
         }
+        setChatError(getApiErrorMessage(err, "Could not load previous chat history."));
       })
       .finally(() => {
         if (!cancelled) setLoadingHistory(false);
@@ -168,58 +157,57 @@ export function ChatSession() {
   }, [messages, thinking, activeTab]);
 
   function handleFileChange(e) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
+    const file = e.target.files?.[0] ?? null;
     if (!file) return;
-
-    if (!isSupportedChatFile(file)) {
-      setChatError("Only PDF or text files are supported.");
+    const validationErr = validateChatFile(file);
+    if (validationErr) {
+      setChatError(validationErr);
+      e.target.value = "";
       return;
     }
-    if (file.size === 0) {
-      setChatError("File is empty or unreadable.");
-      return;
-    }
-    if (file.size > MAX_CHAT_FILE_BYTES) {
-      setChatError("File is larger than the 10 MB limit.");
-      return;
-    }
-
-    setChatError(null);
-    setAttachedFile(file);
+    setChatError("");
+    setAttachment(file);
   }
 
-  async function send(text, fileOverride) {
-    const content = (text ?? "").trim();
-    const fileToSend = fileOverride !== undefined ? fileOverride : attachedFile;
+  function clearAttachment() {
+    setAttachment(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  async function send(textOverride) {
+    const rawText = typeof textOverride === "string" ? textOverride : draft;
+    const content = rawText.trim();
+    const fileToSend = typeof textOverride === "string" ? null : attachment;
 
     if ((!content && !fileToSend) || thinking) return;
 
+    if (fileToSend) {
+      const validationErr = validateChatFile(fileToSend);
+      if (validationErr) {
+        setChatError(validationErr);
+        return;
+      }
+    }
+
     const userMsgId = crypto.randomUUID();
+    setChatError("");
     setMessages((m) => [
       ...m,
-      {
-        id: userMsgId,
-        role: "user",
-        text: content || (fileToSend ? `Uploaded ${fileToSend.name}` : ""),
-        attachment: fileToSend?.name,
-      },
+      { id: userMsgId, role: "user", text: content, fileName: fileToSend?.name || null },
     ]);
     setDraft("");
-    setAttachedFile(null);
-    setChatError(null);
-    setLastFailedPayload(null);
+    clearAttachment();
     setThinking(true);
 
     try {
       const data = await sendChatMessage({
         message: content,
-        sessionId: chatSessionId || undefined,
-        document: fileToSend || undefined,
+        sessionId: chatSessionId,
+        document: fileToSend,
       });
 
       if (data?.sessionId) {
-        historyLoadedForRef.current = data.sessionId;
+        loadedHistoryForRef.current = data.sessionId;
         setChatSessionId(data.sessionId);
       }
       if (Array.isArray(data?.documents)) {
@@ -227,19 +215,14 @@ export function ChatSession() {
       }
       setMessages((m) => [
         ...m,
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          text: data?.reply || "No reply returned from the AI assistant.",
-        },
+        { id: crypto.randomUUID(), role: "assistant", text: data?.reply || "" },
       ]);
     } catch (err) {
-      // Remove the optimistic message and allow instant retry without losing input
-      setMessages((m) => m.filter((msg) => msg.id !== userMsgId));
-      setChatError(extractApiError(err, "Could not send your message."));
-      setLastFailedPayload({ text: content, file: fileToSend });
-      if (content) setDraft(content);
-      if (fileToSend) setAttachedFile(fileToSend);
+      // Remove the optimistic user turn and restore draft/file so the student can retry cleanly
+      setMessages((m) => m.filter((item) => item.id !== userMsgId));
+      setDraft(content);
+      if (fileToSend) setAttachment(fileToSend);
+      setChatError(getApiErrorMessage(err, "Failed to send message."));
     } finally {
       setThinking(false);
     }
@@ -249,18 +232,13 @@ export function ChatSession() {
     // Enter sends, Shift+Enter adds a new line.
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      send(draft);
+      send();
     }
   }
 
   function terminateSession() {
     clearProfile();
-    router.push("/");
-  }
-
-  function askInChat(promptText) {
-    setActiveTab("chat");
-    setDraft(promptText);
+    router.push("/#home");
   }
 
   // Waiting for the saved session to load.
@@ -286,7 +264,6 @@ export function ChatSession() {
   }
 
   const welcome = `Hi ${profile.firstName}, welcome to your study session. I'm your Learnwise supervisor. What would you like to work on in ${profile.module} today?`;
-  const canSend = (Boolean(draft.trim()) || Boolean(attachedFile)) && !thinking;
 
   return (
     <div className="flex min-h-dvh flex-1 flex-col md:flex-row">
@@ -331,15 +308,15 @@ export function ChatSession() {
 
         {activeTab === "chat" && (
           <>
-            {/* Active uploaded documents bar */}
+            {/* Uploaded documents bar for current chat session */}
             {documents.length > 0 && (
               <div className="border-b bg-card/50 px-4 py-2.5 sm:px-6">
-                <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 text-xs">
+                <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 text-xs">
                   <span className="font-medium text-muted-foreground">Attached documents:</span>
                   {documents.map((doc) => (
                     <Badge key={doc} variant="secondary" className="gap-1.5">
                       <LuFileText aria-hidden className="size-3 text-brand" />
-                      {doc}
+                      <span className="max-w-[200px] truncate">{doc}</span>
                     </Badge>
                   ))}
                 </div>
@@ -349,147 +326,125 @@ export function ChatSession() {
             <div className="mx-auto w-full max-w-3xl flex-1 px-4 py-6 sm:px-6">
               {loadingHistory ? (
                 <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading chat history">
-                  <div className="h-16 w-3/4 animate-pulse rounded-2xl bg-muted" />
-                  <div className="ml-auto h-12 w-1/2 animate-pulse rounded-2xl bg-muted" />
+                  <div className="h-12 w-3/4 animate-pulse rounded-2xl bg-muted" />
+                  <div className="ml-auto h-10 w-1/2 animate-pulse rounded-2xl bg-muted/80" />
                 </div>
               ) : (
-                <>
-                  <ul className="flex flex-col gap-4" aria-live="polite" aria-relevant="additions">
-                    <Message role="assistant" text={welcome} />
-                    {messages.map((m) => (
-                      <Message key={m.id} role={m.role} text={m.text} attachment={m.attachment} />
-                    ))}
-                    {thinking && <TypingIndicator />}
-                  </ul>
+                <ul className="flex flex-col gap-4" aria-live="polite" aria-relevant="additions">
+                  <Message role="assistant" text={welcome} />
+                  {messages.map((m) => (
+                    <Message key={m.id} role={m.role} text={m.text} fileName={m.fileName} />
+                  ))}
+                  {thinking && <TypingIndicator />}
+                </ul>
+              )}
 
-                  {messages.length === 0 && (
-                    <div className="mt-6 flex flex-wrap gap-2 pl-11">
-                      {SUGGESTIONS.map((s) => (
-                        <Button
-                          key={s}
-                          variant="outline"
-                          size="sm"
-                          className="h-auto whitespace-normal py-2 text-left"
-                          onClick={() => send(s, null)}
-                        >
-                          {s}
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-                </>
+              {!loadingHistory && messages.length === 0 && (
+                <div className="mt-6 flex flex-wrap gap-2 pl-11">
+                  {SUGGESTIONS.map((s) => (
+                    <Button
+                      key={s}
+                      variant="outline"
+                      size="sm"
+                      className="h-auto whitespace-normal py-2 text-left"
+                      onClick={() => send(s)}
+                      disabled={thinking}
+                    >
+                      {s}
+                    </Button>
+                  ))}
+                </div>
               )}
               <div ref={endRef} />
             </div>
 
-            {/* Composer */}
             <div className="sticky bottom-0 border-t bg-background/90 backdrop-blur">
-              <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 py-3 sm:px-6 sm:py-4">
-                {chatError && (
+              {chatError && (
+                <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-6">
                   <div
                     role="alert"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-600/40 bg-red-50 px-3 py-2 text-xs text-red-900 dark:border-red-500/40 dark:bg-red-950/30 dark:text-red-200"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-red-600/40 bg-red-50 px-3 py-2 text-xs text-red-900 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-200"
                   >
                     <span className="flex items-center gap-2">
                       <LuCircleAlert aria-hidden className="size-4 shrink-0" />
                       {chatError}
                     </span>
-                    <div className="flex items-center gap-1">
-                      {lastFailedPayload && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 px-2 text-xs"
-                          onClick={() => send(lastFailedPayload.text, lastFailedPayload.file)}
-                        >
-                          <LuRefreshCw aria-hidden className="size-3" />
-                          Retry
-                        </Button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setChatError(null)}
-                        aria-label="Dismiss error"
-                        className="grid size-7 place-items-center rounded hover:bg-black/5 dark:hover:bg-white/10"
-                      >
-                        <LuX className="size-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {attachedFile && (
-                  <div className="flex items-center justify-between gap-2 self-start rounded-lg border bg-card px-3 py-1.5 text-xs">
-                    <span className="flex items-center gap-2">
-                      <LuFileText aria-hidden className="size-3.5 text-brand" />
-                      <span className="max-w-[220px] truncate font-medium">{attachedFile.name}</span>
-                      <span className="text-muted-foreground">
-                        ({(attachedFile.size / 1024).toFixed(0)} KB)
-                      </span>
-                    </span>
                     <button
                       type="button"
-                      onClick={() => setAttachedFile(null)}
-                      aria-label="Remove attached file"
-                      className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                      onClick={() => setChatError("")}
+                      aria-label="Dismiss error"
+                      className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
                     >
                       <LuX className="size-3.5" />
                     </button>
                   </div>
-                )}
+                </div>
+              )}
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    send(draft);
-                  }}
-                  className="flex items-end gap-2"
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".pdf,application/pdf,text/*"
-                    onChange={handleFileChange}
-                    className="hidden"
-                    aria-hidden="true"
-                  />
-                  <Button
+              {attachment && (
+                <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-3 text-xs text-muted-foreground sm:px-6">
+                  <LuPaperclip aria-hidden className="size-3.5" />
+                  <span className="max-w-[240px] truncate">{attachment.name}</span>
+                  <button
                     type="button"
-                    variant="outline"
-                    size="icon"
-                    className="size-11"
-                    disabled={thinking}
-                    onClick={() => fileInputRef.current?.click()}
-                    aria-label="Attach PDF or text file (max 10 MB)"
-                    title="Attach PDF or text file (max 10 MB)"
+                    onClick={clearAttachment}
+                    aria-label="Remove attachment"
+                    className="rounded p-1 hover:bg-accent"
                   >
-                    <LuPaperclip className="size-5" />
-                  </Button>
+                    <LuX className="size-3.5" />
+                  </button>
+                </div>
+              )}
 
-                  <label htmlFor="message" className="sr-only">
-                    Message your supervisor
-                  </label>
-                  <Textarea
-                    id="message"
-                    rows={1}
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={handleKeyDown}
-                    placeholder={`Ask anything about ${profile.module} or attach a PDF/text file…`}
-                    className="max-h-40 resize-none [field-sizing:content]"
-                  />
-                  <Button
-                    type="submit"
-                    size="icon"
-                    className="size-11"
-                    disabled={!canSend}
-                    aria-label="Send message"
-                  >
-                    <LuSendHorizontal className="size-5" />
-                  </Button>
-                </form>
-              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  send();
+                }}
+                className="mx-auto flex w-full max-w-3xl items-end gap-2 px-4 py-4 sm:px-6"
+              >
+                <label htmlFor="message" className="sr-only">
+                  Message your supervisor
+                </label>
+                <Textarea
+                  id="message"
+                  rows={1}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder={`Ask anything about ${profile.module} or attach a PDF/text file…`}
+                  className="max-h-40 resize-none [field-sizing:content]"
+                />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  id="chat-upload"
+                  accept=".pdf,application/pdf,text/*"
+                  className="sr-only"
+                  onChange={handleFileChange}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="size-11 shrink-0"
+                  aria-label="Attach PDF or text file"
+                  title="Attach PDF or text file (max 10 MB)"
+                  disabled={thinking}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <LuPaperclip className="size-5" />
+                </Button>
+                <Button
+                  type="submit"
+                  size="icon"
+                  className="size-11 shrink-0"
+                  disabled={(!draft.trim() && !attachment) || thinking}
+                  aria-label="Send message"
+                >
+                  <LuSendHorizontal className="size-5" />
+                </Button>
+              </form>
             </div>
           </>
         )}
@@ -497,18 +452,11 @@ export function ChatSession() {
         {activeTab === "quiz" && (
           <QuizPanel
             moduleName={profile.module}
-            sessionCode={profile.sessionCode}
             onOpenRecommendations={() => setActiveTab("recommendations")}
           />
         )}
 
-        {activeTab === "recommendations" && (
-          <RecommendationsPanel
-            moduleName={profile.module}
-            sessionCode={profile.sessionCode}
-            onAskInChat={askInChat}
-          />
-        )}
+        {activeTab === "recommendations" && <RecommendationsPanel moduleName={profile.module} />}
 
         {activeTab === "labs" && <LabsPanel moduleName={profile.module} studentName={profile.firstName} />}
       </main>

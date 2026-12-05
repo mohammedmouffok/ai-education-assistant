@@ -1,39 +1,48 @@
 import axios from "axios";
 
 // Normalize NEXT_PUBLIC_API_URL so both "http://localhost:5000" and
-// "http://localhost:5000/api" (or empty -> "/api") resolve cleanly to "<origin>/api".
-function resolveApiBaseUrl() {
-  const raw = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/+$/, "");
-  if (!raw) return "/api";
-  return raw.endsWith("/api") ? raw : `${raw}/api`;
-}
-
-// Note: Do NOT hardcode Content-Type here so Axios automatically sets
-// application/json for plain objects and multipart/form-data (with boundary) for FormData.
-export const api = axios.create({
-  baseURL: resolveApiBaseUrl(),
-  timeout: 60000, // 60s to accommodate AI generation and Gemini 429 5s retry
-});
+// "http://localhost:5000/api" resolve cleanly to ".../api" (or "/api" when unset).
+const rawBase = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/+$/, "");
+export const API_BASE_URL = rawBase
+  ? rawBase.endsWith("/api")
+    ? rawBase
+    : `${rawBase}/api`
+  : "/api";
 
 export const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
-export function extractApiError(err, fallback = "Something went wrong. Check that the backend server is running and try again.") {
-  if (err?.response?.data?.error) {
-    return err.response.data.error;
+// Do NOT hardcode Content-Type: application/json here so FormData uploads
+// automatically get multipart/form-data with the proper boundary.
+export const api = axios.create({
+  baseURL: API_BASE_URL,
+  timeout: 60000, // AI endpoints may retry once after 5s on Gemini 429
+});
+
+export function getApiErrorMessage(err, fallback = "Something went wrong. Please try again.") {
+  const serverMsg = err?.response?.data?.error || err?.response?.data?.message;
+  if (typeof serverMsg === "string" && serverMsg.trim()) return serverMsg;
+  if (err?.code === "ECONNABORTED") return "The request timed out. The AI service may be busy — try again.";
+  if (err?.response?.status === 429) return "The AI service is temporarily rate-limited. Wait a moment and retry.";
+  if (!err?.response) return `Could not reach the backend server (${API_BASE_URL}). Make sure it is running.`;
+  return fallback;
+}
+
+export function validateChatFile(file) {
+  if (!file) return null;
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  const isText =
+    file.type.startsWith("text/") ||
+    /\.(txt|md|csv|json|js|ts|py|html|css|xml|log|yaml|yml)$/i.test(file.name);
+  if (!isPdf && !isText) {
+    return "Only PDF or text files are supported";
   }
-  if (err?.response?.data?.message) {
-    return err.response.data.message;
+  if (file.size === 0) {
+    return "File is empty or unreadable";
   }
-  if (err?.response?.status === 429) {
-    return "The AI service is rate-limited right now. Wait a few seconds and try again.";
+  if (file.size > MAX_CHAT_FILE_BYTES) {
+    return "File exceeds the 10 MB limit";
   }
-  if (err?.code === "ECONNABORTED") {
-    return "The request timed out while waiting for the AI. Try again.";
-  }
-  if (err?.request && !err?.response) {
-    return `Cannot reach the backend API (${api.defaults.baseURL}). Make sure the backend server is running and NEXT_PUBLIC_API_URL is set.`;
-  }
-  return err?.message || fallback;
+  return null;
 }
 
 // =====================================================================
@@ -42,8 +51,8 @@ export function extractApiError(err, fallback = "Something went wrong. Check tha
 
 /**
  * POST /api/quiz/generate
- * Body: { sessionId }
- * Returns: { questions: [{ topic, question, options }] }
+ * @param {string} sessionId - Evaluation/quiz sessionId (separate from chat sessionId)
+ * @returns {Promise<{ questions: Array<{ topic: string, question: string, options: string[] }> }>}
  */
 export async function generateQuiz(sessionId) {
   const { data } = await api.post("/quiz/generate", { sessionId });
@@ -52,8 +61,9 @@ export async function generateQuiz(sessionId) {
 
 /**
  * POST /api/quiz/submit
- * Body: { sessionId, answers: number[] }
- * Returns: { topics: [{ topic, percent }], weak: string[], strong: string[], score: string }
+ * @param {string} sessionId - Evaluation/quiz sessionId
+ * @param {number[]} answers - Chosen option index (0-3) per question
+ * @returns {Promise<{ topics: Array<{ topic: string, percent: number }>, weak: string[], strong: string[], score: string }>}
  */
 export async function submitQuiz(sessionId, answers) {
   const { data } = await api.post("/quiz/submit", { sessionId, answers });
@@ -66,31 +76,33 @@ export async function submitQuiz(sessionId, answers) {
 
 /**
  * POST /api/recommendations
- * Body: { sessionId }
- * Returns: { recommendations: [{ topic, advice, exercise, searchKeywords }], message?: string }
+ * @param {string} sessionId - Evaluation/quiz sessionId
+ * @returns {Promise<{ message?: string, recommendations: Array<{ topic: string, advice: string[], exercise: string, searchKeywords: string[] }> }>}
  */
-export async function getRecommendations(sessionId) {
+export async function fetchRecommendations(sessionId) {
   const { data } = await api.post("/recommendations", { sessionId });
   return data;
 }
 
 // =====================================================================
-// CHAT (separate in-memory store from quiz/evaluation sessions)
+// CHAT (separate session store from quiz/evaluation)
 // =====================================================================
 
 /**
  * POST /api/chat
- * Sends multipart/form-data when a file is attached, or application/json for text only.
- * Returns: { sessionId, reply, uploaded, documents }
+ * Sends multipart/form-data when `document` is provided, or application/json when text-only.
+ * Omits `sessionId` on the first message.
+ * @param {{ message?: string, sessionId?: string | null, document?: File | null }} params
+ * @returns {Promise<{ sessionId: string, reply: string, uploaded: string | null, documents: string[] }>}
  */
-export async function sendChatMessage({ message, sessionId, document }) {
-  const trimmed = (message || "").trim();
+export async function sendChatMessage({ message = "", sessionId = null, document = null }) {
+  const trimmed = message.trim();
 
   if (document) {
     const formData = new FormData();
-    formData.append("document", document);
     if (trimmed) formData.append("message", trimmed);
     if (sessionId) formData.append("sessionId", sessionId);
+    formData.append("document", document);
     const { data } = await api.post("/chat", formData);
     return data;
   }
@@ -103,7 +115,8 @@ export async function sendChatMessage({ message, sessionId, document }) {
 
 /**
  * GET /api/chat/:sessionId/history
- * Returns: { documents: string[], messages: [{ role, text }] }
+ * @param {string} sessionId - Chat sessionId returned by POST /api/chat
+ * @returns {Promise<{ documents: string[], messages: Array<{ role: "user" | "assistant", text: string }> }>}
  */
 export async function getChatHistory(sessionId) {
   const { data } = await api.get(`/chat/${encodeURIComponent(sessionId)}/history`);
