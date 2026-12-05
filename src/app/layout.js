@@ -12,17 +12,26 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata = {
-  title: "Learnwise — Your learning space",
-  description: "Your personalized learning dashboard. Keep courses, study goals, and progress in one place.",
+  title: "Learnwise — Your AI study supervisor",
+  description:
+    "Learnwise is an AI assistant that supervises your studies: it plans your sessions, follows your progress, and guides you when you get stuck.",
 };
+
+// Runs before first paint: applies the saved theme (or the system preference) to avoid a flash.
+const themeScript = `(function(){try{var t=localStorage.getItem("theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}document.documentElement.setAttribute("data-theme",t)}catch(e){}})()`;
 
 export default function RootLayout({ children }) {
   return (
     <html
       lang="en"
+      data-theme="light"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+      </head>
+      <body className="flex min-h-full flex-col">{children}</body>
     </html>
   );
 }

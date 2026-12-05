@@ -1,20 +1,107 @@
 @import "tailwindcss";
 
-@theme inline {
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+/* Dark mode is driven by data-theme on <html> (set before paint in layout.js) */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ---------- Design tokens: warm beige theme ---------- */
+:root,
+[data-theme="light"] {
+  --background: #faf6ef;
+  --foreground: #2a241d;
+  --card: #fffdf9;
+  --card-foreground: #2a241d;
+  --muted: #f1eadf;
+  --muted-foreground: #6b6152;
+  --primary: #3b2f24;
+  --primary-foreground: #faf6ef;
+  --secondary: #efe4d2;
+  --secondary-foreground: #3b2f24;
+  --accent: #ece1cf;
+  --accent-foreground: #3b2f24;
+  --brand: #8b6b43;
+  --border: #e6dccb;
+  --ring: #a68a64;
+  --gradient-from: #f7efe1;
+  --gradient-to: #e8d8bc;
+  --radius: 0.75rem;
+  color-scheme: light;
 }
 
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
-body { margin: 0; background: #f7f8fc; font-family: Arial, Helvetica, sans-serif; }
-button, input { font: inherit; }
-button { cursor: pointer; }
-::selection { background: #e0e7ff; color: #3730a3; }
+[data-theme="dark"] {
+  --background: #17140f;
+  --foreground: #f3ede3;
+  --card: #1f1b15;
+  --card-foreground: #f3ede3;
+  --muted: #2a251e;
+  --muted-foreground: #ada290;
+  --primary: #e3cda6;
+  --primary-foreground: #1f1a13;
+  --secondary: #2c261e;
+  --secondary-foreground: #f3ede3;
+  --accent: #2f2920;
+  --accent-foreground: #f3ede3;
+  --brand: #d8bc8e;
+  --border: #342d24;
+  --ring: #c9ae85;
+  --gradient-from: #251f17;
+  --gradient-to: #17140f;
+  color-scheme: dark;
+}
 
-@keyframes wave {
-  0%, 100% { transform: rotate(0deg); }
-  25% { transform: rotate(18deg); }
-  55% { transform: rotate(-8deg); }
-  75% { transform: rotate(12deg); }
+@theme inline {
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-brand: var(--brand);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-gradient-from: var(--gradient-from);
+  --color-gradient-to: var(--gradient-to);
+
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 4.5rem; /* keeps anchored sections below the sticky navbar */
+  }
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+  ::selection {
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
 }
