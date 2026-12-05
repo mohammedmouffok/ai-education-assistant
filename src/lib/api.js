@@ -1,13 +1,11 @@
 import axios from "axios";
 
-// Normalize NEXT_PUBLIC_API_URL so both "http://localhost:5000" and
-// "http://localhost:5000/api" resolve cleanly to ".../api" (or "/api" when unset).
+// Normalize NEXT_PUBLIC_API_URL:
+// - Quiz & recommendations live under /api/...
+// - Chat lives at /chat and /chat/:sessionId/history (without /api)
 const rawBase = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/+$/, "");
-export const API_BASE_URL = rawBase
-  ? rawBase.endsWith("/api")
-    ? rawBase
-    : `${rawBase}/api`
-  : "/api";
+export const SERVER_BASE_URL = rawBase.replace(/\/api$/, "");
+export const API_BASE_URL = SERVER_BASE_URL ? `${SERVER_BASE_URL}/api` : "/api";
 
 export const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -16,6 +14,11 @@ export const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 export const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 60000, // AI endpoints may retry once after 5s on Gemini 429
+});
+
+export const chatApi = axios.create({
+  baseURL: SERVER_BASE_URL || undefined,
+  timeout: 60000,
 });
 
 export function getApiErrorMessage(err, fallback = "Something went wrong. Please try again.") {
@@ -89,7 +92,7 @@ export async function fetchRecommendations(sessionId) {
 // =====================================================================
 
 /**
- * POST /api/chat
+ * POST /chat
  * Sends multipart/form-data when `document` is provided, or application/json when text-only.
  * Omits `sessionId` on the first message.
  * @param {{ message?: string, sessionId?: string | null, document?: File | null }} params
@@ -103,22 +106,22 @@ export async function sendChatMessage({ message = "", sessionId = null, document
     if (trimmed) formData.append("message", trimmed);
     if (sessionId) formData.append("sessionId", sessionId);
     formData.append("document", document);
-    const { data } = await api.post("/chat", formData);
+    const { data } = await chatApi.post("/chat", formData);
     return data;
   }
 
   const payload = { message: trimmed };
   if (sessionId) payload.sessionId = sessionId;
-  const { data } = await api.post("/chat", payload);
+  const { data } = await chatApi.post("/chat", payload);
   return data;
 }
 
 /**
- * GET /api/chat/:sessionId/history
- * @param {string} sessionId - Chat sessionId returned by POST /api/chat
+ * GET /chat/:sessionId/history
+ * @param {string} sessionId - Chat sessionId returned by POST /chat
  * @returns {Promise<{ documents: string[], messages: Array<{ role: "user" | "assistant", text: string }> }>}
  */
 export async function getChatHistory(sessionId) {
-  const { data } = await api.get(`/chat/${encodeURIComponent(sessionId)}/history`);
+  const { data } = await chatApi.get(`/chat/${encodeURIComponent(sessionId)}/history`);
   return data;
 }
